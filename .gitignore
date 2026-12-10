@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+
+# Local service state and credentials
+.env
+.env.*
+auth.json
+codexmanager.env
+CodexManager.env
+codexmanager.rpc-token
+rpc-token
+*.db
+*.db-shm
+*.db-wal
+service.log
