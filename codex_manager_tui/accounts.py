@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import shutil
 import subprocess
 import time
@@ -9,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .codex import CodexLaunch, codex_executable, read_profile_identity, verify_codex_account
 from .service import ManagerError
 
 
@@ -27,6 +29,18 @@ class Dashboard:
         return next((account for account in self.accounts if account["id"] == account_id), None)
 
 
+@dataclass(frozen=True)
+class SwitchResult:
+    profile: dict
+    command: CodexLaunch | None = None
+
+
+class SwitchError(ManagerError):
+    def __init__(self, message, profile):
+        super().__init__(message)
+        self.profile = profile
+
+
 def label(account):
     return account.get("label") or account["id"]
 
@@ -38,17 +52,68 @@ def plain(value):
     )
 
 
+def _window_minutes(value):
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, float) and value > 0 and value.is_integer():
+        return int(value)
+    return None
+
+
 def quota_windows(usage, plan=None):
-    short = (usage.get("usedPercent"), usage.get("resetsAt"), usage.get("windowMinutes"))
+    minutes = _window_minutes(usage.get("windowMinutes"))
+    short = (usage.get("usedPercent"), usage.get("resetsAt"), minutes)
     long = (
         usage.get("secondaryUsedPercent"),
         usage.get("secondaryResetsAt"),
-        usage.get("secondaryWindowMinutes"),
+        _window_minutes(usage.get("secondaryWindowMinutes")),
     )
     free = (plan or "").casefold() == "free"
-    if not any(value is not None for value in long) and (free or (short[2] or 0) > 1445):
+    weekly = minutes > 1445 if minutes is not None else free
+    if weekly and not any(value is not None for value in long):
         short, long = (None, None, None), short
     return short, long
+
+
+def _quota_timestamp(value):
+    if type(value) not in (int, float) or value <= 0:
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def _quota_duration(seconds):
+    minutes = int(seconds) // 60
+    days, minutes = divmod(minutes, 1440)
+    hours, minutes = divmod(minutes, 60)
+    if days:
+        return f"{days}d {hours}h" if hours else f"{days}d"
+    if hours:
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    return f"{minutes}m"
+
+
+def quota_reset_countdown(timestamp, now):
+    timestamp = _quota_timestamp(timestamp)
+    if timestamp is None:
+        return "Reset time unavailable"
+    if timestamp <= now:
+        return "Reset due · refresh quota"
+    seconds = timestamp - now
+    duration = "<1m" if seconds < 60 else _quota_duration(seconds)
+    return f"Reset in {duration}"
+
+
+def quota_sample_age(timestamp, now):
+    timestamp = _quota_timestamp(timestamp)
+    if timestamp is None or timestamp > now:
+        return "Quota age unavailable"
+    seconds = now - timestamp
+    if seconds < 60:
+        return "Updated just now"
+    return f"Updated {_quota_duration(seconds)} ago"
 
 
 def remaining(used):
@@ -75,7 +140,7 @@ def local_time(timestamp, fmt="%d %b %H:%M"):
         return "—"
     try:
         return datetime.fromtimestamp(timestamp).strftime(fmt)
-    except (OSError, OverflowError, ValueError):
+    except (OSError, OverflowError, TypeError, ValueError):
         return "—"
 
 
@@ -117,16 +182,57 @@ class Manager:
             info.get("version", "?"),
         )
 
-    def switch(self, account_id):
-        return self.client.call("codexProfile/applyDirectAccount", {
-            "accountId": account_id,
-            "codexHome": str(self.service.codex_home),
-        }, timeout=90)
+    def switch(self, account_id, *, launch=False):
+        executable = codex_executable()
+        with self.service.profile_locked() as lock, self.service.locked():
+            try:
+                self.client.call("codexProfile/applyDirectAccount", {
+                    "accountId": account_id,
+                    "codexHome": str(self.service.codex_home),
+                    "reloadAfterSwitch": False,
+                }, timeout=90)
+                profile = self.verify_profile(executable, account_id)
+            except (ManagerError, OSError) as exc:
+                try:
+                    profile = self.profile()
+                except (ManagerError, OSError):
+                    profile = None
+                if profile is None or profile.get("error"):
+                    profile = None
+                    status = "Saved profile state is unknown."
+                elif profile.get("mode") == "direct_account" and profile.get("selectedAccountId") == account_id:
+                    status = "Profile saved, account unverified."
+                else:
+                    status = "Could not confirm the account switch."
+                raise SwitchError(f"{status} {exc}", profile) from None
+            command = CodexLaunch(executable, self.service.codex_home, lock) if launch else None
+            return SwitchResult(profile, command)
+
+    def verify_profile(self, executable, expected_account_id=None):
+        profile = self.profile()
+        active = profile.get("selectedAccountId")
+        if profile.get("error") or profile.get("mode") != "direct_account" or not active:
+            raise ManagerError("Select a ChatGPT account in Codex Manager first")
+        if expected_account_id is not None and active != expected_account_id:
+            raise ManagerError("The profile still points to a different account. Try switching again.")
+        account = next((item for item in self.accounts() if item["id"] == active), None)
+        if account is None:
+            raise ManagerError("The account selected in this profile is missing from Codex Manager")
+        identity = read_profile_identity(self.service.codex_home, active, label(account))
+        verify_codex_account(executable, self.service.codex_home, identity)
+        return profile
+
+    def prepare_launch(self, resume=None, *, expected_account_id=None):
+        executable = codex_executable()
+        with self.service.profile_locked() as lock, self.service.locked():
+            self.verify_profile(executable, expected_account_id)
+            return CodexLaunch(executable, self.service.codex_home, lock, resume)
 
     def restore_profile(self):
-        return self.client.call(
-            "codexProfile/restore", {"codexHome": str(self.service.codex_home)}, timeout=90,
-        )
+        with self.service.profile_locked(), self.service.locked():
+            return self.client.call(
+                "codexProfile/restore", {"codexHome": str(self.service.codex_home)}, timeout=90,
+            )
 
     def refresh(self, account_id=None):
         params = {"accountId": account_id} if account_id else {}

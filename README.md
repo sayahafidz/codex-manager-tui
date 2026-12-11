@@ -5,9 +5,9 @@ switch accounts with confirmation, and restore your previous Codex profile.
 Run `codex-manager` for the keyboard-driven dashboard or use subcommands in
 scripts and terminal status bars.
 
-![Codex Manager dashboard showing the active account, two sample accounts, and their quota windows](docs/dashboard.png)
+![Codex Manager dashboard with an active profile, an account list, and color-coded quota bars with reset times](docs/dashboard.png)
 
-*Dashboard captured in WSL with sample accounts.*
+*Dashboard shown with sample accounts.*
 
 ## Quick start
 
@@ -40,18 +40,44 @@ ln -s "$PWD/codex-manager" ~/.local/bin/codex-manager
 | Key | Action |
 | --- | --- |
 | ↑ / ↓ or `j` / `k` | Move through accounts or logs |
+| Page Up / Page Down | Move one page through the list |
 | `/` | Filter by name, ID, plan, group, or tag |
 | `a` / `i` | Add an account with a device code / import account JSON |
-| Enter | Switch to the selected account after confirmation |
+| Enter | Open the switch confirmation. Press Enter again to switch and open Codex, or press `y` to switch only. In Logs, inspect the selected request. |
+| `l` | Verify the saved account and open a new Codex session |
 | `r` / `R` | Refresh quota for the selected account / all accounts |
+| `d` | Show quota and reset times for the selected account |
 | `b` | Restore your saved Codex profile after confirmation |
-| Tab / `u` | Switch between Accounts and Logs / reload saved data |
+| Tab or `1` / `2` | Open Accounts or Logs |
+| `u` | Reload saved data |
+| `!` | Show details for the last error |
 | `?` / `q` | Show keyboard shortcuts / quit the dashboard |
 
-Quota shows the remaining percentage and local reset time for each window.
-Accounts with a weekly-only quota display it in the **Long** column. After
-switching accounts or restoring a profile, restart Codex CLI to load the
-change. If you use a custom profile, set the same `CODEX_HOME` in both tools.
+You can also click tabs, rows, and action buttons in terminals with mouse
+support. The quota panel sits beside the account list on wide terminals and
+uses a compact layout below the list in narrower windows. Press **d** for
+quota details in short windows. Set `NO_COLOR=1` to use terminal styling
+without the dashboard palette.
+
+Quota details show the remaining percentage, reset countdown, and age of the
+last saved sample. Press **d** for the exact local reset time. Accounts with a
+weekly-only quota display it in the **Long** column.
+
+## Switching accounts and opening Codex
+
+**Switch & Open** verifies the selected account before starting Codex. To keep
+working in the dashboard after switching, choose **Switch only**. Press **l**
+when you want to verify the saved account and open Codex.
+
+All sessions opened through the dashboard or CLI, including `launch --resume`,
+use `--no-daemon --yolo`. The `--yolo` flag disables Codex's sandbox and
+approval prompts. Verification and launch both read the profile's `auth.json`.
+
+If the profile was saved but verification failed, the active-profile card
+shows **Saved · not verified**. Press **!** for details and retry the switch.
+Close the Codex session opened by Codex Manager before switching or restoring
+the same profile. Set `CODEX_HOME` when starting Codex Manager to use a custom
+profile.
 
 ## Command-line usage
 
@@ -59,6 +85,9 @@ change. If you use a custom profile, set the same `CODEX_HOME` in both tools.
 codex-manager list --json
 codex-manager status --json
 codex-manager switch ACCOUNT
+codex-manager switch ACCOUNT --launch
+codex-manager launch
+codex-manager launch --resume SESSION
 codex-manager refresh ACCOUNT
 codex-manager import /path/to/account.json
 codex-manager restore-profile
@@ -68,6 +97,10 @@ codex-manager service stop
 ```
 
 Replace `ACCOUNT` with an account ID, label, or a unique part of either.
+Use `switch ACCOUNT --launch` to switch and open Codex in an interactive
+terminal. Use `launch` to start a new conversation with the saved account.
+Codex can restrict resuming an existing conversation to its original account
+and workspace.
 Run `codex-manager refresh` without an account to refresh all accounts.
 Run `codex-manager --help` for the full command list.
 
@@ -105,5 +138,9 @@ for backend, gateway, and Web edition configuration.
 Jalankan `./codex-manager setup` lalu `./codex-manager` di WSL. Tekan **a**
 untuk login lewat device code atau **i**, lalu **Enter**, untuk mengimpor akun
 ChatGPT dari profil Codex saat ini. Pilih akun dengan tombol panah dan tekan
-**Enter** untuk pindah setelah konfirmasi. Tekan **?** untuk melihat semua
-pintasan.
+**Enter** untuk membuka konfirmasi. Tekan **Enter** lagi untuk pindah akun dan
+membuka Codex setelah verifikasi, atau tekan **y** untuk pindah akun saja.
+Tekan **l** untuk membuka Codex dengan akun yang tersimpan. Semua sesi yang
+dibuka lewat Codex Manager memakai `--yolo`, sehingga Codex berjalan tanpa
+sandbox dan tanpa prompt persetujuan. Jika verifikasi gagal, tekan **!** untuk
+melihat detail. Tekan **?** untuk melihat semua pintasan.

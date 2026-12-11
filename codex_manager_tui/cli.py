@@ -28,6 +28,9 @@ def parser():
     switch = commands.add_parser("switch", help="Switch Codex CLI to a configured account")
     switch.add_argument("account", help="Account ID, label, or unique part of either")
     switch.add_argument("-y", "--yes", action="store_true", help="Confirm the profile change")
+    switch.add_argument("--launch", action="store_true", help="Open Codex after verifying the switch")
+    launch = commands.add_parser("launch", help="Open a new Codex session with the verified account")
+    launch.add_argument("--resume", metavar="SESSION", help="Resume a Codex conversation by session ID")
     restore = commands.add_parser("restore-profile", help="Restore the Codex profile saved before switching")
     restore.add_argument("-y", "--yes", action="store_true", help="Confirm the profile change")
     refresh = commands.add_parser("refresh", help="Refresh quota for one account or all accounts")
@@ -128,11 +131,17 @@ def run(args):
         return 0
     if command is None and not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ManagerError("The dashboard needs an interactive terminal. Use --help for CLI commands")
+    if (command == "launch" or (command == "switch" and args.launch)) and not (
+        sys.stdin.isatty() and sys.stdout.isatty()
+    ):
+        raise ManagerError("Launching Codex requires an interactive terminal")
 
     manager = Manager(service, service.start())
     if command is None:
         from .tui import run_dashboard
-        run_dashboard(manager)
+        launch = run_dashboard(manager)
+        if launch:
+            return launch.run()
     elif command == "list":
         print_accounts(manager.dashboard(), args.json)
     elif command == "status":
@@ -148,10 +157,19 @@ def run(args):
         print(refresh_summary(manager.refresh(account["id"] if account else None)))
     elif command == "switch":
         account = match_account(manager.accounts(), args.account)
-        if not confirm(f"Switch {service.codex_home} to {label(account)}?", args.yes):
+        action = " and open Codex" if args.launch else ""
+        if not confirm(f"Switch {service.codex_home} to {label(account)}{action}?", args.yes):
             return 1
-        manager.switch(account["id"])
-        print(plain(f"Active account: {label(account)}. Restart Codex CLI to load it."))
+        result = manager.switch(account["id"], launch=args.launch)
+        if result.command:
+            try:
+                print(plain(f"Verified account: {label(account)}. Opening Codex…"), flush=True)
+                return result.command.run()
+            finally:
+                result.command.close()
+        print(plain(f"Verified account: {label(account)}. Run codex-manager launch to use it."))
+    elif command == "launch":
+        return manager.prepare_launch(args.resume).run()
     elif command == "restore-profile":
         if not manager.profile().get("hasBackup"):
             raise ManagerError("This Codex profile has no backup")

@@ -119,6 +119,21 @@ class Service:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
 
+    @contextlib.contextmanager
+    def profile_locked(self):
+        self.codex_home.mkdir(parents=True, mode=0o700, exist_ok=True)
+        path = self.codex_home / ".codex-manager-tui.lock"
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ManagerError(
+                    "This Codex profile is busy. Close the Codex session launched by Codex Manager "
+                    "or wait for the other profile action, then try again."
+                ) from None
+            yield lock
+
     def install(self):
         if self.external_url:
             raise ManagerError("Unset CODEX_MANAGER_URL to install the managed service")
